@@ -1,0 +1,288 @@
+import { create } from 'zustand';
+import { produce } from 'immer';
+import { v4 as uuidv4 } from 'uuid';
+import { GoogleGenAI } from "@google/genai";
+import {
+  ChatMessage,
+  Conversation,
+  Participant,
+  AllParticipantStates,
+  LongTermMemory,
+  PersonalityTrait,
+  Role,
+  ParticipantState,
+  EmotionLabel,
+  BusyLabel,
+  EnvState,
+  CalendarEvent,
+} from '../types';
+import { dbService } from '../services/dbService';
+import { PARTICIPANTS, CONVERSATIONS, MESSAGES, LONG_TERM_MEMORIES } from '../data/initialData';
+import { promptService } from '../services/promptService';
+import { APP_CONFIG } from '../constants';
+import { PERSONALITY_TRAIT_DEFINITIONS } from '../constants';
+
+// FIX: Initialize the Gemini API client according to the guidelines.
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+
+const initialParticipantStates: AllParticipantStates = PARTICIPANTS.reduce((acc, p) => {
+  if (p.id !== 'user') {
+    acc[p.id] = {
+      mood: { label: EmotionLabel.NEUTRAL, intensity: 0.5 },
+      // FIX: 'BusyLabel' is a type, not an enum. Use the string literal 'free'.
+      busy: { label: 'free' },
+      env: { hour: new Date().getHours(), isNight: new Date().getHours() > 18 || new Date().getHours() < 6 }
+    };
+  }
+  return acc;
+}, {} as AllParticipantStates);
+
+interface AppState {
+    participants: Participant[];
+    conversations: Conversation[];
+    messagesByConversation: Record<string, ChatMessage[]>;
+    longTermMemories: LongTermMemory[];
+    activeConversationId: string | null;
+    isLoading: boolean;
+    isSidebarOpen: boolean;
+    allParticipantStates: AllParticipantStates;
+    activeTraits: PersonalityTrait[];
+    
+    // Actions
+    initialize: () => Promise<void>;
+    selectConversation: (id: string | null) => void;
+    toggleSidebar: () => void;
+    sendMessage: (text: string, calendarEvents: CalendarEvent[]) => Promise<void>;
+    addMessage: (message: ChatMessage, conversationId: string) => void;
+    onToggleTrait: (trait: PersonalityTrait) => void;
+    updateParticipantAvatar: (participantId: string, avatarUrl: string) => Promise<void>;
+    
+    // Getters
+    getParticipantById: (id: string) => Participant | undefined;
+    getActiveConversation: () => Conversation | undefined;
+}
+
+const useStore = create<AppState>((set, get) => ({
+  // State
+  participants: [],
+  conversations: [],
+  messagesByConversation: {},
+  longTermMemories: [],
+  activeConversationId: null,
+  isLoading: false,
+  isSidebarOpen: window.innerWidth > 768,
+  allParticipantStates: initialParticipantStates,
+  activeTraits: PERSONALITY_TRAIT_DEFINITIONS.slice(0, 3).map(t => t.id),
+
+  // Getters
+  getParticipantById: (id: string) => get().participants.find(p => p.id === id),
+  getActiveConversation: () => get().conversations.find(c => c.id === get().activeConversationId),
+
+  // Actions
+  initialize: async () => {
+    const participantsFromDb = await dbService.getOrInitParticipants(PARTICIPANTS);
+    const participantsWithStoredAvatars = participantsFromDb.map(p => {
+        const storedAvatar = localStorage.getItem(`avatar-${p.id}`);
+        if (storedAvatar) {
+            return { ...p, avatarUrl: storedAvatar };
+        }
+        return p;
+    });
+
+    const conversations = await dbService.getOrInitConversations(CONVERSATIONS);
+    const memories = await dbService.getOrInitMemories(LONG_TERM_MEMORIES);
+    
+    const messagesByConversation: Record<string, ChatMessage[]> = {};
+    for (const conv of conversations) {
+      messagesByConversation[conv.id] = await dbService.getMessagesForConversation(conv.id);
+    }
+    
+    if (Object.values(messagesByConversation).every(m => m.length === 0)) {
+         for(const msg of MESSAGES) {
+            await dbService.addMessage(msg);
+            if(!messagesByConversation[msg.conversationId]) messagesByConversation[msg.conversationId] = [];
+            messagesByConversation[msg.conversationId].push(msg);
+        }
+    }
+    
+    set({ participants: participantsWithStoredAvatars, conversations, longTermMemories: memories, messagesByConversation, activeConversationId: conversations.find(c => c.pinned)?.id || conversations[0]?.id || null });
+  },
+  
+  selectConversation: (id: string | null) => {
+    set({ activeConversationId: id });
+  },
+
+  toggleSidebar: () => {
+    set(state => ({ isSidebarOpen: !state.isSidebarOpen }));
+  },
+
+  onToggleTrait: (trait: PersonalityTrait) => {
+    set(produce((draft: AppState) => {
+      const traitIndex = draft.activeTraits.indexOf(trait);
+      if (traitIndex > -1) {
+        draft.activeTraits.splice(traitIndex, 1);
+      } else {
+        draft.activeTraits.push(trait);
+      }
+    }));
+  },
+
+  addMessage: (message: ChatMessage, conversationId: string) => {
+    set(produce((draft: AppState) => {
+      if (!draft.messagesByConversation[conversationId]) {
+        draft.messagesByConversation[conversationId] = [];
+      }
+      const typingIndicatorIndex = draft.messagesByConversation[conversationId].findIndex(m => m.isTypingIndicator);
+      if (typingIndicatorIndex > -1) {
+        draft.messagesByConversation[conversationId].splice(typingIndicatorIndex, 1);
+      }
+      draft.messagesByConversation[conversationId].push(message);
+    }));
+    dbService.addMessage(message).catch(dbError => {
+        console.error(`Failed to save message ${message.id} to IndexedDB:`, dbError);
+    });
+  },
+
+  sendMessage: async (text: string, calendarEvents: CalendarEvent[]) => {
+    const { activeConversationId, addMessage } = get();
+    if (!activeConversationId) return;
+
+    const userMessage: ChatMessage = {
+      id: uuidv4(),
+      conversationId: activeConversationId,
+      senderId: 'user',
+      text: text,
+      timestamp: new Date().toISOString(),
+      readBy: {},
+    };
+    addMessage(userMessage, activeConversationId);
+    set({ isLoading: true });
+
+    const conversation = get().getActiveConversation();
+    if (!conversation) {
+        set({isLoading: false});
+        return;
+    }
+    
+    const aiParticipantId = conversation.participantIds.find(id => id !== 'user');
+    if (!aiParticipantId) {
+        set({isLoading: false});
+        return;
+    }
+
+    const aiParticipant = get().getParticipantById(aiParticipantId)!;
+    
+    const typingIndicator: ChatMessage = {
+        id: uuidv4(),
+        conversationId: activeConversationId,
+        senderId: aiParticipantId,
+        text: '',
+        timestamp: new Date().toISOString(),
+        readBy: {},
+        isTypingIndicator: true,
+    };
+    addMessage(typingIndicator, activeConversationId);
+
+    try {
+        const history = get().messagesByConversation[activeConversationId];
+        const { systemInstruction, schema } = promptService.buildMainPrompt(
+            aiParticipant,
+            conversation,
+            history.slice(-APP_CONFIG.memory.keep_turns),
+            get().participants,
+            get().allParticipantStates,
+            get().longTermMemories,
+            get().activeTraits,
+            calendarEvents
+        );
+      
+      const latestUserMessage = history.slice(-1)[0]?.text || text;
+
+      const response = await ai.models.generateContent({
+        model: APP_CONFIG.model.name,
+        contents: latestUserMessage,
+        config: {
+          systemInstruction: systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: schema,
+        }
+      });
+      
+      const jsonText = response.text.trim();
+      const aiResponse = JSON.parse(jsonText);
+      
+      if (aiResponse.mood_update) {
+          set(produce((draft: AppState) => {
+              draft.allParticipantStates[aiParticipantId].mood = aiResponse.mood_update;
+          }));
+      }
+
+      const messageChunks = aiResponse.response.split('[PAUSE]');
+      for (let i = 0; i < messageChunks.length; i++) {
+        const chunk = messageChunks[i].trim();
+        if (chunk) {
+          const aiMessage: ChatMessage = {
+            id: uuidv4(),
+            conversationId: activeConversationId,
+            senderId: aiParticipantId,
+            text: chunk,
+            timestamp: new Date().toISOString(),
+            readBy: {},
+          };
+          addMessage(aiMessage, activeConversationId);
+        }
+        if (i < messageChunks.length - 1) {
+          await new Promise(res => setTimeout(res, 1200)); 
+        }
+      }
+    } catch (error: any) {
+      console.error("Error generating AI response:", error);
+
+      let errorMessageText = "申し訳ありません、エラーが発生しました。";
+      if (error && error.message && error.message.includes('429')) {
+         errorMessageText = "APIの利用上限に達したようです。しばらく時間をおいてから、もう一度お試しください。";
+      }
+
+      const errorMessage: ChatMessage = {
+        id: uuidv4(),
+        conversationId: activeConversationId,
+        senderId: aiParticipantId,
+        text: errorMessageText,
+        timestamp: new Date().toISOString(),
+        readBy: {},
+      };
+      addMessage(errorMessage, activeConversationId);
+    } finally {
+        set(produce((draft: AppState) => {
+            const convId = draft.activeConversationId;
+            if (convId && draft.messagesByConversation[convId]) {
+                const typingIndicatorIndex = draft.messagesByConversation[convId].findIndex(m => m.isTypingIndicator);
+                if (typingIndicatorIndex > -1) {
+                    draft.messagesByConversation[convId].splice(typingIndicatorIndex, 1);
+                }
+            }
+        }));
+      set({ isLoading: false });
+    }
+  },
+  
+  updateParticipantAvatar: async (participantId: string, avatarUrl: string) => {
+    localStorage.setItem(`avatar-${participantId}`, avatarUrl);
+    
+    const participantToUpdate = get().getParticipantById(participantId);
+    if (!participantToUpdate) return;
+    
+    const updatedParticipant = { ...participantToUpdate, avatarUrl };
+
+    await dbService.saveParticipant(updatedParticipant);
+
+    set(produce((draft: AppState) => {
+        const index = draft.participants.findIndex(p => p.id === participantId);
+        if (index !== -1) {
+            draft.participants[index] = updatedParticipant;
+        }
+    }));
+  },
+}));
+
+export { useStore };

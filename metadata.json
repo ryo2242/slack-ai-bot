@@ -1,0 +1,5 @@
+{
+  "name": "Personal AI Assistant Simulator",
+  "description": "An application that simulates a personal AI assistant with personality, short/long-term memory, emotional states, and calendar awareness. It uses the Gemini API to generate responses based on a dynamically constructed prompt reflecting its internal state.",
+  "requestFramePermissions": []
+}

@@ -1,0 +1,104 @@
+import { useState, useEffect, useCallback } from 'react';
+import { googleCalendarService, isCalendarFeatureAvailable } from '../services/googleCalendarService';
+import { CalendarEvent } from '../types';
+import { dbService } from '../services/dbService';
+
+// FIX: Add declaration for gapi to resolve type errors.
+declare const gapi: any;
+
+export const useGoogleCalendar = () => {
+  const [isFeatureEnabled] = useState(isCalendarFeatureAvailable);
+  const [isGapiReady, setIsGapiReady] = useState(false);
+  const [isGapiError, setIsGapiError] = useState(false);
+  const [gapiErrorMessage, setGapiErrorMessage] = useState<string | null>(null);
+  const [isSignedIn, setIsSignedIn] = useState(false);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+
+  const updateEvents = useCallback(async () => {
+    if (!gapi.client.getToken()) {
+        setIsSignedIn(false);
+        return [];
+    }
+    const gapiEvents = await googleCalendarService.listUpcomingEvents();
+    const mappedEvents: CalendarEvent[] = gapiEvents
+        .filter(event => event.start && event.end)
+        .map(event => ({
+            id: event.id!,
+            summary: event.summary!,
+            start: event.start!.dateTime || event.start!.date!,
+            end: event.end!.dateTime || event.end!.date!,
+        }));
+    
+    setEvents(mappedEvents);
+    // Persist to IndexedDB
+    await dbService.setCalendarCache({
+      events: mappedEvents,
+      etag: '', // GAPI v2 doesn't easily expose this, skip for now
+      lastUpdated: new Date().toISOString(),
+    });
+
+    return mappedEvents;
+  }, []);
+
+  useEffect(() => {
+    const init = async () => {
+      if (!isFeatureEnabled) {
+        setGapiErrorMessage('カレンダー連携機能はこの環境では設定されていません。');
+        setIsGapiError(true);
+        setIsGapiReady(false);
+        return;
+      }
+      try {
+        await Promise.all([
+            googleCalendarService.loadGapiClient(),
+            googleCalendarService.loadGsiClient(),
+        ]);
+        await googleCalendarService.initTokenClient();
+        setIsGapiReady(true);
+        if (gapi.client.getToken()) {
+          setIsSignedIn(true);
+          updateEvents();
+        } else {
+            // Load from cache if not signed in
+            const cache = await dbService.getCalendarCache();
+            setEvents(cache.events);
+        }
+      } catch (error: any) {
+        console.error("GAPI initialization error:", error);
+        setGapiErrorMessage(error.message || '不明なエラーが発生しました。');
+        setIsGapiError(true);
+      }
+    };
+    init();
+  }, [updateEvents, isFeatureEnabled]);
+
+  const handleAuthClick = useCallback(async () => {
+    if(!isFeatureEnabled) return;
+    try {
+      await googleCalendarService.getToken();
+      setIsSignedIn(true);
+      updateEvents();
+    } catch (error) {
+      console.error("Auth error:", error);
+    }
+  }, [updateEvents, isFeatureEnabled]);
+
+  const handleSignoutClick = useCallback(() => {
+    if(!isFeatureEnabled) return;
+    googleCalendarService.signOut();
+    setIsSignedIn(false);
+    setEvents([]);
+    dbService.setCalendarCache({ events: [], etag: '', lastUpdated: new Date().toISOString() }); // Clear cache
+  }, [isFeatureEnabled]);
+
+  return {
+    isFeatureEnabled,
+    isGapiReady,
+    isGapiError,
+    gapiErrorMessage,
+    isSignedIn,
+    events,
+    handleAuthClick,
+    handleSignoutClick,
+  };
+};

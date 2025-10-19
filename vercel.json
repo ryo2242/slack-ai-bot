@@ -1,0 +1,12 @@
+{
+  "functions": {
+    "api/slack/events.ts": {
+      "runtime": "nodejs18.x"
+    }
+  },
+  "env": {
+    "GEMINI_API_KEY": "@gemini_api_key",
+    "SLACK_BOT_TOKEN": "@slack_bot_token",
+    "SLACK_SIGNING_SECRET": "@slack_signing_secret"
+  }
+}

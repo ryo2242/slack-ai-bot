@@ -1,0 +1,131 @@
+import { Conversation, ChatMessage, Participant, LongTermMemory } from '../types';
+
+// A simple, generic placeholder SVG for avatars
+const placeholderAvatar = "data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3e%3ccircle cx='50' cy='50' r='45' fill='%2364748b'/%3e%3cpath d='M50 58c-11 0-20 9-20 20v2h40v-2c0-11-9-20-20-20z' fill='%23e2e8f0'/%3e%3ccircle cx='50' cy='42' r='12' fill='%23e2e8f0'/%3e%3c/svg%3e";
+
+export const PARTICIPANTS: Participant[] = [
+  {
+    id: 'user',
+    name: 'りょう',
+    avatarUrl: placeholderAvatar,
+  },
+  {
+    id: 'reika',
+    name: 'れいか',
+    avatarUrl: placeholderAvatar,
+    persona: {
+      dialect: 'hakata',
+      tone: 'jk',
+    },
+  },
+  {
+    id: 'honoka',
+    name: 'ほのか',
+    avatarUrl: placeholderAvatar,
+    persona: {
+      tone: 'calm',
+    },
+  },
+  {
+    id: 'sayuri',
+    name: 'さゆり',
+    avatarUrl: placeholderAvatar,
+    persona: {
+      tone: 'cheerful',
+    },
+  },
+  {
+    id: 'mayuka',
+    name: 'まゆか',
+    avatarUrl: placeholderAvatar,
+    persona: {
+      tone: 'logical',
+    },
+  },
+];
+
+const now = new Date();
+const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+const twoDaysAgo = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000);
+
+export const CONVERSATIONS: Conversation[] = [
+  {
+    id: 'conv-reika',
+    type: 'dm',
+    participantIds: ['user', 'reika'],
+    pinned: true,
+    lastMessageAt: now.toISOString(),
+    unreadCount: 1,
+  },
+  {
+    id: 'conv-group',
+    type: 'group',
+    title: 'いつものメンバー',
+    participantIds: ['user', 'reika', 'honoka', 'sayuri', 'mayuka'],
+    pinned: false,
+    lastMessageAt: new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString(),
+    unreadCount: 2,
+  },
+  {
+    id: 'conv-honoka',
+    type: 'dm',
+    participantIds: ['user', 'honoka'],
+    pinned: false,
+    lastMessageAt: new Date(now.getTime() - 3 * 60 * 60 * 1000).toISOString(),
+    unreadCount: 0,
+  },
+   {
+    id: 'conv-sayuri',
+    type: 'dm',
+    participantIds: ['user', 'sayuri'],
+    pinned: false,
+    lastMessageAt: new Date(now.getTime() - 4 * 60 * 60 * 1000).toISOString(),
+    unreadCount: 0,
+  },
+  {
+    id: 'conv-mayuka',
+    type: 'dm',
+    participantIds: ['user', 'mayuka'],
+    pinned: false,
+    lastMessageAt: new Date(now.getTime() - 5 * 60 * 60 * 1000).toISOString(),
+    unreadCount: 0,
+  },
+];
+
+export const MESSAGES: ChatMessage[] = [
+  {
+    id: 'msg-1',
+    conversationId: 'conv-reika',
+    senderId: 'reika',
+    text: 'え、まじで！？www[PAUSE]それってヤバくない？',
+    timestamp: new Date(now.getTime() - 6 * 60 * 1000).toISOString(),
+    readBy: {},
+  },
+  {
+    id: 'msg-2',
+    conversationId: 'conv-group',
+    senderId: 'reika',
+    text: '私は土曜なら大丈夫。日曜はちょっと厳しいかもー',
+    timestamp: new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString(),
+    readBy: { 'user': new Date().toISOString() },
+  }
+];
+
+export const LONG_TERM_MEMORIES: LongTermMemory[] = [
+    {
+        id: 'ltm-1',
+        title: '夏祭り りんご飴',
+        summary: '去年の夏祭りで、りょうが買ったりんご飴を半分こして食べた。ばり美味しかった。',
+        salience: 7.5,
+        lastUsed: new Date('2023-08-15').toISOString(),
+        relatedParticipantIds: ['user', 'reika'],
+    },
+    {
+        id: 'ltm-2',
+        title: '文化祭 お化け屋敷',
+        summary: '文化祭のお化け屋敷で、りょうが本気で怖がっとってウケた。',
+        salience: 8.0,
+        lastUsed: new Date('2023-10-28').toISOString(),
+        relatedParticipantIds: ['user', 'reika', 'honoka'],
+    },
+];
